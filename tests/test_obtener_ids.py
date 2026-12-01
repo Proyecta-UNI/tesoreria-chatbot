@@ -90,11 +90,19 @@ class ElegirBiblioteca(unittest.TestCase):
 class ResolverUrl(unittest.TestCase):
     def test_devuelve_ids_y_codifica_la_ruta(self):
         llamadas = []
+        url = SITIO + "/Proyecto%20X/Ejecuci%C3%B3n%2026-1/P1MP%2026-1.xlsx"
         item = {"id": "01ABC", "name": "P1MP 26-1.xlsx"}
         with patch.object(ids.requests, "get", graph_falso(item, llamadas=llamadas)):
-            datos = ids.resolver_url(SITIO + "/Proyecto%20X/Ejecuci%C3%B3n%2026-1/P1MP%2026-1.xlsx", "tok")
-        self.assertEqual(datos, {"archivo": "P1MP 26-1.xlsx", "drive_id": "b!PROYX", "item_id": "01ABC",
-                                 "ruta_archivo": "Ejecución 26-1/P1MP 26-1.xlsx"})
+            datos = ids.resolver_url(url, "tok")
+        self.assertEqual(datos, {
+            "archivo": "P1MP 26-1.xlsx",
+            "tipo": "archivo",
+            "drive_id": "b!PROYX",
+            "item_id": "01ABC",
+            "ruta_archivo": "Ejecución 26-1/P1MP 26-1.xlsx",
+            "url": url,
+            "tablas": "",
+        })
         url_item = [u for u in llamadas if "/root:/" in u][0]
         self.assertIn("/drives/b%21PROYX/root:/", url_item)
         self.assertIn("Ejecuci%C3%B3n%2026-1/P1MP%2026-1.xlsx", url_item)
@@ -108,10 +116,15 @@ class ResolverUrl(unittest.TestCase):
         self.assertEqual(sum(":/sites/Proyecta-UNI" in u for u in llamadas), 1)
         self.assertEqual(sum(u.endswith("/drives?$select=id,name,webUrl") for u in llamadas), 1)
 
-    def test_rechaza_carpetas(self):
+    def test_resuelve_carpetas(self):
+        url = SITIO + "/Proyecto%20X/Carpeta"
         with patch.object(ids.requests, "get", graph_falso({"id": "X", "name": "F", "folder": {}})):
-            with self.assertRaises(ids.ErrorGraph):
-                ids.resolver_url(SITIO + "/Proyecto%20X/Carpeta", "tok")
+            datos = ids.resolver_url(url, "tok")
+        self.assertEqual(datos["tipo"], "carpeta")
+        self.assertEqual(datos["drive_id"], "b!PROYX")
+        self.assertEqual(datos["item_id"], "X")
+        self.assertEqual(datos["archivo"], "F")
+        self.assertEqual(datos["ruta_archivo"], "Carpeta")
 
     def test_propaga_estado_http_sin_cuerpo(self):
         with patch.object(ids.requests, "get", graph_falso(estado_item=403)):
@@ -175,7 +188,7 @@ class TokenYSalida(unittest.TestCase):
                 patch.object(ids.requests, "get", get), redirect_stdout(salida), redirect_stderr(error):
             codigo = ids.ejecutar([SITIO + "/Proyecto%20X/a.xlsx", "--tablas"])
         self.assertEqual(codigo, 1)
-        self.assertIn("no admiten permisos de aplicación", error.getvalue())
+        self.assertIn("limitaciones de permisos de aplicación", error.getvalue())
         self.assertIn("01ABC", salida.getvalue())
 
 
