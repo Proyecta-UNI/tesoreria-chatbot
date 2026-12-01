@@ -1,6 +1,6 @@
 # Excel de ejemplo para configurar el bot
 
-Estos archivos muestran el formato que espera la rama `deepseek-proyectos-gestiones`.
+Estos archivos muestran el formato que espera la versión actual del bot en `main`.
 Son ejemplos locales con datos ficticios. No reemplazan ni modifican los archivos
 que ya utiliza la organización. Haz copias antes de adaptarlos.
 

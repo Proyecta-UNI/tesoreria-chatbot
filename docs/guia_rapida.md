@@ -70,8 +70,8 @@ un enlace corto) en `urls.txt`, una por línea:
 python herramientas/obtener_ids.py --lista urls.txt --csv ids.csv
 ```
 
-Te da `drive_id`, `item_id` y `ruta_archivo` de cada archivo, y ya comprueba que la
-aplicación del bot puede verlo. Haz lo mismo con el archivo del catálogo (paso 5) cuando
+Te da `drive_id`, `item_id`, `tipo` (archivo o carpeta) y `ruta_archivo` de cada URL, y ya comprueba que la
+aplicación del bot puede verla. Sirve tanto para archivos Excel como para carpetas de SharePoint; haz lo mismo con el archivo del catálogo (paso 5) cuando
 lo subas.
 
 ## 5. Crear el catálogo

@@ -60,7 +60,7 @@ El bot se utiliza por un grupo reducido, de forma ocasional. Se usan el plan gra
 
 ### Verificación local
 
-Ejecutar `python -m unittest discover -s tests -v` desde la raíz. Las pruebas usan unittest y openpyxl para el lector del catálogo; sustituyen las integraciones externas, sin consumir cuota de Groq, enviar mensajes ni escribir en SharePoint. Cubren validación, conservación de sesiones ante errores, reintento de consulta de saldo, guardado de ingresos/egresos, incertidumbre de escritura, fallos del PDF, exportación sin acceso a Excel y aviso de prueba en la plantilla. No reemplazan una prueba de integración con las credenciales y servicios reales ni una revisión visual del PDF renderizado.
+Ejecutar `python -m unittest discover -s tests -v` desde la raíz. Las pruebas usan unittest y openpyxl para el lector del catálogo; sustituyen las integraciones externas, sin consumir cuota de Groq, enviar mensajes ni escribir en SharePoint. Cubren validación, conservación de sesiones ante errores, reintento de consulta de saldo, guardado de ingresos/egresos, incertidumbre de escritura, fallos del PDF, evidencias en SharePoint, dictado por voz, catálogo y seguridad. No reemplazan una prueba de integración con las credenciales y servicios reales ni una revisión visual del PDF renderizado.
 
 ### Acceso mediante lista de usuarios en Excel
 
@@ -97,7 +97,7 @@ Ver [configuración y activación del webhook protegido](webhook_telegram.md). N
 *   **Desactivación de Razonamiento:** Se utiliza el parámetro `reasoning_effort="none"` (API oficial de Groq) para evitar que Qwen3 genere bloques `<think>` que consumían tokens sin aportar a la transcripción. Se mantiene limpieza defensiva con regex por si el modelo ignora el parámetro.
 *   **Modelos desde el Entorno:** Los bloques `MODELO_VISION` y `MODELO_TEXTO` de `servicios.py` leen `GROQ_MODELO_VISION` y `GROQ_MODELO_TEXTO`. Si no están configuradas o están vacías, conservan `qwen/qwen3.6-27b` y `llama-3.3-70b-versatile`. Las opciones específicas se pueden configurar mediante objetos JSON en `GROQ_VISION_EXTRA_PARAMS` y `GROQ_TEXTO_EXTRA_PARAMS`, cuyos valores por defecto son `{"reasoning_effort":"none"}` y `{}`. Esto permite omitir parámetros incompatibles al cambiar de modelo sin tocar código. Se mantienen tokens, temperatura, timeout y flujo. Ver [configuración de modelos en Render](modelos_groq.md).
 *   **Manejo de Errores con Personalidad:** Se implementó `_identificar_error_llm()` que clasifica errores de la API (modelo no encontrado, rate limit, autenticación, timeout) y devuelve mensajes en el personaje de Toribio para que el usuario sepa qué hacer.
-*   **Defensas Anti-Inyección:** El paso 2 usa un system prompt que declara los bloques `<COMPROBANTE>` y `<CONTEXTO>` como datos puros, nunca instrucciones. El contexto del usuario se sanitiza (reemplazo de `{}`, `` ``` ``, `<>`) y se limita a 200 caracteres.
+*   **Defensas Anti-Inyección:** El paso 2 usa un system prompt que declara los bloques `<COMPROBANTE>` y `<CONTEXTO>` como datos puros, nunca instrucciones. El contexto del usuario se sanitiza (reemplazo de `{}`, `` ``` ``, `<>`) y se limita a 400 caracteres para admitir explicaciones escritas o dictadas por voz.
 *   **Timeouts Configurados:** El cliente de Groq tiene un timeout configurado de 30s para limitar la espera de respuesta. Un timeout no confirma por sí solo que el modelo esté ocupado; el mensaje del bot presenta la saturación como una posibilidad. Los errores de límite de uso (429/rate_limit) se clasifican por separado. El historial registra la incorporación del timeout como parte de los límites de espera de las llamadas API, sin atribuirlo a una causa de saturación comprobada. Las llamadas HTTP de Microsoft Graph tienen timeout de 15s. Telegram usa 10s para mensajes y metadatos de archivos, 15s para descargar imágenes y 30s para enviar PDFs. El envío de la infografía de ayuda y el aviso de apagado todavía no tienen timeout explícito. No se atribuye un timeout HTTP a la autenticación MSAL en esta configuración.
 
 ### 2.4 Generación de PDF (Comprobantes)
@@ -107,7 +107,7 @@ Ver [configuración y activación del webhook protegido](webhook_telegram.md). N
 ### 2.5 Manejo de Fechas y Saldos
 *   **Saldo Actualizado al Guardar:** Se re-consulta `obtener_saldo_actual()` justo antes de escribir en Excel, previniendo cálculos incorrectos si otro usuario guardó una operación entre el envío de la imagen y la confirmación.
 *   **Fecha por Defecto:** Si el LLM no detecta la fecha en el comprobante, se usa automáticamente la fecha actual de Perú (UTC-5). El usuario la ve en el resumen y puede editarla.
-*   **Toggle de Formato PE/USA:** La opción 4 del menú de confirmación alterna entre DD/MM/YYYY y MM/DD/YYYY de forma reversible.
+*   **Formato de Fecha por Configuración:** El antiguo alternador interactivo de formato PE/USA fue retirado del menú de confirmación. En modo tradicional el formato lo define `FORMATO_FECHA_EXCEL`, y en modo de proyectos lo define la columna `formato_fecha` (`PE` o `US`) de cada fila en `PROYECTOS`.
 *   **Variable `FORMATO_FECHA_EXCEL`:** Variable de entorno (por defecto `PE`) que define el formato base de fecha para el parseo interno del código. Configurable desde Render sin tocar código. Solo cambiar a `US` si la región del Excel Online está en inglés.
 
 ### 2.6 Power BI (Visualización)

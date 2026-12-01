@@ -20,8 +20,8 @@ una decisión definitiva sobre ese segundo canal.
 El canal operativo del código sigue siendo Telegram. Las pruebas locales simulan
 las integraciones. No se considera concluida la validación de fase 2 mientras
 falten las pruebas reales de IA, autenticación/escritura de Graph y fórmulas de
-Excel Online. El desarrollo está en `deepseek-proyectos-gestiones`, sin desplegar
-estos cambios en producción.
+Excel Online. El desarrollo ya está integrado en `main`, pendiente de validar y desplegar
+con los archivos reales en producción.
 
 ## Documentación para configurar lo desarrollado
 
