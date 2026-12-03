@@ -192,5 +192,54 @@ class TokenYSalida(unittest.TestCase):
         self.assertIn("01ABC", salida.getvalue())
 
 
+class ListarContenido(unittest.TestCase):
+    def _mock_carpeta(self):
+        hijos = {
+            "CARP_RAIZ": [
+                {"id": "ARCH_1", "name": "enero.xlsx", "file": {}, "webUrl": SITIO + "/Proyecto%20X/Carpeta/enero.xlsx"},
+                {"id": "SUB_1", "name": "Sub", "folder": {}, "webUrl": SITIO + "/Proyecto%20X/Carpeta/Sub"},
+            ],
+            "SUB_1": [
+                {"id": "ARCH_2", "name": "febrero.xlsx", "file": {}, "webUrl": SITIO + "/Proyecto%20X/Carpeta/Sub/febrero.xlsx"},
+            ],
+        }
+
+        def get(url, headers=None, timeout=None):
+            for item_id, lista in hijos.items():
+                if f"/items/{item_id}/children" in url:
+                    return Respuesta(200, {"value": lista})
+            return graph_falso({"id": "CARP_RAIZ", "name": "Carpeta", "folder": {}})(url)
+
+        return get
+
+    def test_contenido_lista_solo_nivel_inmediato(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            salida_csv = Path(carpeta) / "carpeta.csv"
+            salida, error = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"GRAPH_TOKEN": "t"}), patch.object(ids, "_cargar_env"), \
+                    patch.object(ids.requests, "get", self._mock_carpeta()), \
+                    redirect_stdout(salida), redirect_stderr(error):
+                codigo = ids.ejecutar([SITIO + "/Proyecto%20X/Carpeta", "--contenido", "--csv", str(salida_csv)])
+            self.assertEqual(codigo, 0)
+            contenido = salida_csv.read_text(encoding="utf-8-sig")
+            self.assertIn("enero.xlsx", contenido)
+            self.assertIn("Sub", contenido)
+            self.assertNotIn("febrero.xlsx", contenido)
+
+    def test_recursivo_lista_subcarpetas_y_tablas(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            salida_csv = Path(carpeta) / "recursivo.csv"
+            salida, error = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"GRAPH_TOKEN": "t"}), patch.object(ids, "_cargar_env"), \
+                    patch.object(ids.requests, "get", self._mock_carpeta()), \
+                    redirect_stdout(salida), redirect_stderr(error):
+                codigo = ids.ejecutar([SITIO + "/Proyecto%20X/Carpeta", "--recursivo", "--tablas", "--csv", str(salida_csv)])
+            self.assertEqual(codigo, 0)
+            contenido = salida_csv.read_text(encoding="utf-8-sig")
+            self.assertIn("Carpeta/enero.xlsx", contenido)
+            self.assertIn("Carpeta/Sub/febrero.xlsx", contenido)
+            self.assertIn("MOV_P1_26_1 -> hoja 2026", contenido)
+
+
 if __name__ == "__main__":
     unittest.main()
