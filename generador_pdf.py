@@ -26,7 +26,7 @@ def generar_comprobante_pdf(datos: dict, ruta_salida: str, ruta_imagen: str = No
     ]
     
     for campo in campos_requeridos:
-        valor = str(datos.get(campo, "N/A"))
+        valor = escape(str(datos.get(campo, "N/A")))
         html_texto = html_texto.replace(f"{{{{{campo}}}}}", valor)
 
     pdf = FPDF()

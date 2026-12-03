@@ -3,7 +3,6 @@ import time
 import asyncio
 import requests
 import threading
-import math
 import re
 import secrets
 from html import escape
@@ -13,7 +12,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from servicios import obtener_saldo_actual, extraer_datos_recibo_llm, guardar_en_excel, guardar_evidencia
-from servicios import ErrorConsultaSaldo, ErrorEvidencia, ErrorValidacionOperacion, validar_operacion
+from servicios import ErrorConsultaSaldo, ErrorEvidencia, ErrorValidacionOperacion, parsear_numero_monetario, validar_operacion
 from servicios import usuario_autorizado
 from servicios import transcribir_audio, mensaje_error_voz, VOZ_DISPONIBLE, VOZ_MAX_SEGUNDOS, VOZ_MAX_BYTES
 from servicios import MS_CONFIG_ITEM_ID, obtener_destinos_usuario, validar_destino_actual
@@ -102,14 +101,14 @@ def mostrar_resumen_y_opciones(chat_id):
     resumen = (
         f"{ubicacion}"
         f"🧾 <b>Resumen de la operación:</b>\n\n"
-        f"<b>Fecha:</b> {d.get('fecha')}\n"
-        f"<b>Concepto:</b> {d.get('concepto')}\n"
-        f"<b>Tipo:</b> {d.get('tipo')} ({d.get('ing_eg')})\n"
-        f"<b>Motivo:</b> {d.get('motivo')}\n"
-        f"<b>A quién se le pagó:</b> {d.get('acreedor')}\n"
-        f"<b>Quién pagó:</b> {d.get('deudor')}\n"
-        f"<b>Estado:</b> {d.get('estado')}\n"
-        f"<b>Monto:</b> S/ {d.get('monto')}\n\n"
+        f"<b>Fecha:</b> {escape(str(d.get('fecha', '')))}\n"
+        f"<b>Concepto:</b> {escape(str(d.get('concepto', '')))}\n"
+        f"<b>Tipo:</b> {escape(str(d.get('tipo', '')))} ({escape(str(d.get('ing_eg', '')))})\n"
+        f"<b>Motivo:</b> {escape(str(d.get('motivo', '')))}\n"
+        f"<b>A quién se le pagó:</b> {escape(str(d.get('acreedor', '')))}\n"
+        f"<b>Quién pagó:</b> {escape(str(d.get('deudor', '')))}\n"
+        f"<b>Estado:</b> {escape(str(d.get('estado', '')))}\n"
+        f"<b>Monto:</b> S/ {escape(str(d.get('monto', '')))}\n\n"
         f"¿Qué deseas hacer?\n"
         f"1) Confirmar y subir a Excel (te envío tu PDF de respaldo)\n"
         f"2) Editar la información\n\n"
@@ -128,7 +127,7 @@ def preparar_registro(chat_id):
         return
     if saldo_actual is None:
         user_states[chat_id]["step"] = "pedir_saldo_base"
-        enviar_mensaje(chat_id, "¡Hola! Veo que es el primer registro en la base de datos.\nPara calcular los saldos correctamente, por favor dime: ¿cuál es el <b>Saldo Base / Inicial</b> en caja? (ej. 1500.50).")
+        enviar_mensaje(chat_id, "¡Hola! Veo que es el primer registro en la base de datos.\nPara calcular los saldos correctamente, por favor dime: ¿cuál es el <b>Saldo Base / Inicial</b> en caja? (debe coincidir con la celda <b>B3</b> de tu Excel; ej. 1500.50).")
         return
 
     user_states[chat_id]["saldo_previo"] = saldo_actual
@@ -472,7 +471,8 @@ def procesar_actualizacion(data):
                     },
                     files={
                         "photo": archivo
-                    }
+                    },
+                    timeout=15
                 )
         else:
             enviar_mensaje(
@@ -529,9 +529,7 @@ def procesar_actualizacion(data):
 
     if state.get("step") == "pedir_saldo_base":
         try:
-            saldo_base = float(text.replace(",", ""))
-            if not math.isfinite(saldo_base):
-                raise ValueError("Saldo no finito")
+            saldo_base = float(parsear_numero_monetario(text))
         except ValueError:
             enviar_mensaje(chat_id, "Ese no parece un monto válido. Escríbelo solo con números y punto decimal, por favor (ej. 1500.50).")
             return {"status": "ok"}
@@ -596,11 +594,11 @@ def procesar_actualizacion(data):
                 state["saldo_previo"] = saldo_actual
             if state.get("saldo_previo") is None:
                 state["step"] = "pedir_saldo_base"
-                enviar_mensaje(chat_id, "Para guardar esta primera operación necesito el saldo inicial. Envíalo como número con punto decimal (ej. 1500.50).")
+                enviar_mensaje(chat_id, "Para guardar esta primera operación necesito el saldo inicial (debe coincidir con la celda <b>B3</b> de tu Excel). Envíalo como número con punto decimal (ej. 1500.50).")
                 return {"status": "ok"}
 
             try:
-                datos_finales = guardar_en_excel(state["datos_procesados"], state["saldo_previo"], False, **({"destino": destino} if destino else {}))
+                datos_finales = guardar_en_excel(state["datos_procesados"], state["saldo_previo"], **({"destino": destino} if destino else {}))
             except (ErrorCatalogo, ErrorConsultaSaldo):
                 enviar_mensaje(chat_id, "No guardé nada: no pude verificar la hoja, las columnas o la numeración del proyecto. Consulta al área de TIC. Tus datos siguen disponibles para reintentar con 1.")
                 return {"status": "ok"}
@@ -631,7 +629,7 @@ def procesar_actualizacion(data):
                 "✏️ <b>Modo edición manual (Mantén las '?' como separador, por favor):</b>\n\n"
                 "<code>Fecha ? Concepto ? Tipo ? Ing/Eg ? Motivo ? A quién se pagó ? Quién pagó ? Estado ? Monto</code>\n\n"
                 "<i>Copia, corrige lo que necesites y envíalo:</i>\n"
-                f"<code>{datos_actuales}</code>"
+                f"<code>{escape(datos_actuales)}</code>"
             )
             enviar_mensaje(chat_id, respuesta)
         else:
@@ -668,7 +666,8 @@ def aviso_de_hibernacion():
         try:
             requests.post(
                 f"{TELEGRAM_API_URL}/sendMessage",
-                json={"chat_id": chat_id, "text": mensaje_toribio}
+                json={"chat_id": chat_id, "text": mensaje_toribio},
+                timeout=5,
             )
         except Exception as e:
             print(f"Error al avisar de la siesta al chat {chat_id}: {ocultar_secretos(e)}")

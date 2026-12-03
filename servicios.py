@@ -5,6 +5,7 @@ import base64
 import hashlib
 import math
 import time
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import requests
 from urllib.parse import quote
 from openai import OpenAI
@@ -207,18 +208,26 @@ _cache_usuarios = {"ids": set(), "vence": 0.0}
 # Hora de Perú (UTC-5)
 ZONA_HORARIA_PERU = timezone(timedelta(hours=-5))
 
+_cache_msal = {"clave": None, "app": None}
+
+
 def obtener_token_ms():
     """Obtiene un token OAuth2 para Microsoft Graph API usando Client Credentials."""
     if not all([MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET]):
         print("Faltan credenciales de Microsoft Graph en .env")
         return None
-        
-    authority = f"https://login.microsoftonline.com/{MS_TENANT_ID}"
-    app = msal.ConfidentialClientApplication(
-        MS_CLIENT_ID,
-        authority=authority,
-        client_credential=MS_CLIENT_SECRET
-    )
+
+    clave = (MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET)
+    if _cache_msal["clave"] != clave or _cache_msal["app"] is None:
+        authority = f"https://login.microsoftonline.com/{quote(str(MS_TENANT_ID), safe='')}"
+        _cache_msal["app"] = msal.ConfidentialClientApplication(
+            MS_CLIENT_ID,
+            authority=authority,
+            client_credential=MS_CLIENT_SECRET,
+        )
+        _cache_msal["clave"] = clave
+
+    app = _cache_msal["app"]
     result = app.acquire_token_silent(["https://graph.microsoft.com/.default"], account=None)
     if not result:
         result = app.acquire_token_for_client(scopes=["https://graph.microsoft.com/.default"])
@@ -250,7 +259,8 @@ def obtener_usuarios_autorizados():
     token = obtener_token_ms()
     if not token:
         raise ValueError("No se pudo autenticar para consultar los usuarios.")
-    url = f"https://graph.microsoft.com/v1.0/sites/{MS_SITE_ID}/drives/{MS_DRIVE_ID}/items/{MS_USUARIOS_ITEM_ID}/workbook/tables/{TABLA_USUARIOS}/range"
+    partes = [quote(str(v or ""), safe="") for v in (MS_SITE_ID, MS_DRIVE_ID, MS_USUARIOS_ITEM_ID, TABLA_USUARIOS)]
+    url = f"https://graph.microsoft.com/v1.0/sites/{partes[0]}/drives/{partes[1]}/items/{partes[2]}/workbook/tables/{partes[3]}/range"
     respuesta = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=15)
     respuesta.raise_for_status()
     filas = respuesta.json()["values"]
@@ -338,7 +348,8 @@ def _url_tabla(destino=None):
         return destino.url_tabla()
     if MS_CONFIG_ITEM_ID:
         raise ErrorCatalogo("En modo de proyectos es obligatorio seleccionar un destino.")
-    return f"https://graph.microsoft.com/v1.0/sites/{MS_SITE_ID}/drives/{MS_DRIVE_ID}/items/{MS_ITEM_ID}/workbook/tables/{MS_TABLE_NAME}"
+    partes = [quote(str(v or ""), safe="") for v in (MS_SITE_ID, MS_DRIVE_ID, MS_ITEM_ID, MS_TABLE_NAME)]
+    return f"https://graph.microsoft.com/v1.0/sites/{partes[0]}/drives/{partes[1]}/items/{partes[2]}/workbook/tables/{partes[3]}"
 
 
 def _leer_filas_excel(url, headers):
@@ -394,20 +405,53 @@ class ErrorValidacionOperacion(ValueError):
     """La operación requiere corrección antes de registrarse."""
 
 
+_MILES_EEUU = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
+
+
+def parsear_numero_monetario(valor) -> Decimal:
+    """Convierte un importe o saldo a Decimal finito.
+
+    Solo retira comas cuando siguen agrupación de miles (1,500.50); rechaza comas
+    decimales como 1500,50 para evitar multiplicarlas por 100 al quitar la coma."""
+    if isinstance(valor, bool) or valor is None:
+        raise ValueError("Número monetario inválido.")
+    if isinstance(valor, Decimal):
+        numero = valor
+    elif isinstance(valor, (int, float)):
+        if not math.isfinite(valor):
+            raise ValueError("Número monetario no finito.")
+        numero = Decimal(str(valor))
+    elif isinstance(valor, str):
+        texto = valor.strip()
+        if not texto:
+            raise ValueError("Número monetario vacío.")
+        if "," in texto:
+            if not _MILES_EEUU.fullmatch(texto):
+                raise ValueError("Usa punto decimal, no coma (ej. 1500.50).")
+            texto = texto.replace(",", "")
+        try:
+            numero = Decimal(texto)
+        except InvalidOperation as e:
+            raise ValueError("Número monetario inválido.") from e
+    else:
+        raise ValueError("Tipo monetario no admitido.")
+    if not numero.is_finite():
+        raise ValueError("Número monetario no finito.")
+    return numero
+
+
 def validar_operacion(datos: dict) -> tuple:
     """Valida monto y clasificación sin modificar los datos ni consultar servicios."""
     try:
-        if isinstance(datos.get("monto"), bool):
-            raise ValueError()
-        monto = float(datos.get("monto"))
-    except (ValueError, TypeError, OverflowError):
+        monto = parsear_numero_monetario(datos.get("monto"))
+    except ValueError:
         raise ErrorValidacionOperacion("El monto debe ser un número válido con punto decimal (ej. 150.50).")
-    if not math.isfinite(monto) or monto <= 0:
+    if monto <= 0:
         raise ErrorValidacionOperacion("El monto debe ser mayor que cero y finito (ej. 150.50).")
     clasificacion = datos.get("ing_eg")
     if not isinstance(clasificacion, str) or clasificacion.strip().lower() not in ("ingreso", "egreso"):
         raise ErrorValidacionOperacion("El campo Ing/Eg debe indicar Ingreso o Egreso.")
-    return monto, clasificacion.strip().lower()
+    return float(monto), clasificacion.strip().lower()
 
 
 def obtener_saldo_actual(destino=None):
@@ -438,14 +482,15 @@ def obtener_saldo_actual(destino=None):
         for fila in reversed(filas):
             valores = fila.get("values", [[]])[0]
             if len(valores) > 12:
-                saldo_str = str(valores[12]).replace(",", "").strip()
-                if saldo_str and saldo_str != "-" and saldo_str != "":
-                    try:
-                        saldo = float(saldo_str)
-                        if math.isfinite(saldo):
-                            return saldo
-                    except ValueError:
-                        continue
+                crudo = valores[12]
+                if crudo is None:
+                    continue
+                if isinstance(crudo, str) and crudo.strip() in ("", "-"):
+                    continue
+                try:
+                    return float(parsear_numero_monetario(crudo))
+                except ValueError:
+                    continue
                         
         if any(any(valor not in (None, "", "-") for valor in fila.get("values", [[]])[0]) for fila in filas):
             raise ErrorSaldoInvalido("Hay registros en Excel, pero no un saldo válido.")
@@ -625,11 +670,10 @@ def _fecha_excel(valor, formato_usa=False):
     return None
 
 
-def calcular_codigo_y_nro(fecha_str: str, formato_usa: bool = False, destino=None, estricto: bool = False) -> tuple:
+def calcular_codigo_y_nro(fecha_str: str, formato_usa: bool = False, destino=None) -> tuple:
     """Calcula el autoincremental del día consultando las filas de Excel.
 
-    Con estricto=True un fallo de lectura lanza ErrorConsultaSaldo en vez de asumir el número 1
-    (necesario cuando el número se entrega sin registrarlo, como en el PDF sin guardar)."""
+    Lanza ErrorConsultaSaldo si no logra autenticar o leer las filas del destino."""
     meses_letras = ["E", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"]
     try:
         partes = fecha_str.split("/")
@@ -646,33 +690,30 @@ def calcular_codigo_y_nro(fecha_str: str, formato_usa: bool = False, destino=Non
         fecha_str = ahora.strftime("%d/%m/%Y")
 
     token = obtener_token_ms()
+    if not token:
+        raise ErrorConsultaSaldo("No se pudo autenticar para calcular la numeración.")
+
     nro_operacion_dia = 1
     fecha_objetivo = _fecha_excel(fecha_str, formato_usa)
-    
-    if token:
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-        url = _url_tabla(destino) + "/rows"
-        try:
-            filas = _leer_filas_excel(url, headers)
-            if filas:
-                conteo_hoy = 0
-                for fila in filas:
-                    valores = fila.get("values", [[]])[0]
-                    # Indice 1 es fecha, indice 2 es nro_operacion
-                    if fecha_objetivo is not None and len(valores) > 2 and _fecha_excel(valores[1], formato_usa) == fecha_objetivo:
-                        try:
-                            nro = int(valores[2])
-                            if nro > conteo_hoy:
-                                conteo_hoy = nro
-                        except:
-                            pass
-                nro_operacion_dia = conteo_hoy + 1
-        except Exception as e:
-            if destino is not None or estricto:
-                raise ErrorConsultaSaldo("No se pudo calcular la numeración del destino.") from e
-            print(f"Error calculando autoincremental: {ocultar_secretos(e)}")
-    elif destino is not None or estricto:
-        raise ErrorConsultaSaldo("No se pudo autenticar para calcular la numeración.")
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    url = _url_tabla(destino) + "/rows"
+    try:
+        filas = _leer_filas_excel(url, headers)
+        if filas:
+            conteo_hoy = 0
+            for fila in filas:
+                valores = fila.get("values", [[]])[0]
+                # Indice 1 es fecha, indice 2 es nro_operacion
+                if fecha_objetivo is not None and len(valores) > 2 and _fecha_excel(valores[1], formato_usa) == fecha_objetivo:
+                    try:
+                        nro = int(valores[2])
+                        if nro > conteo_hoy:
+                            conteo_hoy = nro
+                    except:
+                        pass
+            nro_operacion_dia = conteo_hoy + 1
+    except Exception as e:
+        raise ErrorConsultaSaldo("No se pudo calcular la numeración del destino.") from e
 
     nro_str = f"{nro_operacion_dia:02d}" 
     codigo = f"{letra_mes}{fecha_ddmmyy}{nro_str}"
@@ -703,21 +744,32 @@ def guardar_en_excel(datos: dict, saldo_previo: float, formato_usa: bool = False
     else:
         codigo, nro_operacion_dia = calcular_codigo_y_nro(datos["fecha"], usar_usa)
     
-    ingreso_val = 0
-    egreso_val = 0
-    
+    monto_dec = parsear_numero_monetario(monto_float).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if monto_dec <= 0:
+        raise ErrorValidacionOperacion("El monto debe ser mayor que cero y finito (ej. 150.50).")
+    try:
+        saldo_prev_dec = parsear_numero_monetario(saldo_previo).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except ValueError as e:
+        raise ErrorValidacionOperacion("El saldo previo no es válido.") from e
+
+    cero = Decimal("0.00")
     if clasificacion == "ingreso":
-        ingreso_val = monto_float
-        nuevo_saldo = saldo_previo + monto_float
+        ingreso_dec = monto_dec
+        egreso_dec = cero
+        nuevo_saldo_dec = saldo_prev_dec + monto_dec
     else:
-        egreso_val = monto_float
-        nuevo_saldo = saldo_previo - monto_float
+        ingreso_dec = cero
+        egreso_dec = monto_dec
+        nuevo_saldo_dec = saldo_prev_dec - monto_dec
+
+    ingreso_val = float(ingreso_dec)
+    egreso_val = float(egreso_dec)
 
     datos["codigo"] = codigo
     datos["nro_operacion_dia"] = str(nro_operacion_dia)
-    datos["ingreso_final"] = ingreso_val
-    datos["egreso_final"] = egreso_val
-    datos["saldo"] = f"{nuevo_saldo:.2f}"
+    datos["ingreso_final"] = f"{ingreso_dec:.2f}"
+    datos["egreso_final"] = f"{egreso_dec:.2f}"
+    datos["saldo"] = f"{nuevo_saldo_dec:.2f}"
 
     fila_nueva = [
         None,

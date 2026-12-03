@@ -95,6 +95,21 @@ class ValidacionRegistro(unittest.TestCase):
                 self.assertIsNone(fila[0])
                 self.assertEqual(resultado["saldo"], saldo)
 
+    def test_aritmetica_decimal_exacta_y_redondeo(self):
+        with patch.object(servicios, "calcular_codigo_y_nro", return_value=("O16102601", 1)), patch.object(servicios, "obtener_token_ms", return_value="token"), patch.object(servicios.requests, "post") as post:
+            res_ingreso = servicios.guardar_en_excel(datos_validos(ing_eg="Ingreso", monto="0.20"), 100.10)
+            fila_ingreso = post.call_args.kwargs["json"]["values"][0]
+            self.assertEqual(res_ingreso["saldo"], "100.30")
+            self.assertEqual(res_ingreso["ingreso_final"], "0.20")
+            self.assertEqual(res_ingreso["egreso_final"], "0.00")
+            self.assertEqual(fila_ingreso[10:12], [0.2, 0.0])
+
+            res_redondeo = servicios.guardar_en_excel(datos_validos(ing_eg="Egreso", monto="10.555"), 100)
+            fila_redondeo = post.call_args.kwargs["json"]["values"][0]
+            self.assertEqual(res_redondeo["egreso_final"], "10.56")
+            self.assertEqual(res_redondeo["saldo"], "89.44")
+            self.assertEqual(fila_redondeo[10:12], [0.0, 10.56])
+
 
 class ConsultaSaldo(unittest.TestCase):
     def test_correlativo_reconoce_fechas_numericas_y_texto_del_mismo_dia(self):
@@ -121,6 +136,40 @@ class ConsultaSaldo(unittest.TestCase):
 
     def test_saldo_cero_y_filas_vacias_al_final(self):
         self.assertEqual(self.consultar([{"values": [[None] * 12 + [0]]}, {"values": [[None] * 13]}]), 0)
+
+    def test_coma_decimal_no_multiplica_por_100(self):
+        self.assertEqual(self.consultar([{"values": [[None] * 12 + ["1,500.50"]]}]), 1500.5)
+        with self.assertRaises(servicios.ErrorSaldoInvalido):
+            self.consultar([{"values": [["codigo"] + [None] * 11 + ["974,50"]]}])
+
+    def test_url_tabla_codifica_caracteres_especiales_en_modo_tradicional(self):
+        with patch.object(servicios, "MS_CONFIG_ITEM_ID", ""), \
+                patch.object(servicios, "MS_SITE_ID", "site/1"), \
+                patch.object(servicios, "MS_DRIVE_ID", "b!DRV"), \
+                patch.object(servicios, "MS_ITEM_ID", "item?1"), \
+                patch.object(servicios, "MS_TABLE_NAME", "Tabla Finanzas#1"):
+            url = servicios._url_tabla()
+        self.assertIn("/sites/site%2F1/", url)
+        self.assertIn("/items/item%3F1/", url)
+        self.assertTrue(url.endswith("/workbook/tables/Tabla%20Finanzas%231"))
+
+    def test_obtener_token_ms_reutiliza_instancia_msal_con_mismas_credenciales(self):
+        app_falsa = Mock()
+        app_falsa.acquire_token_silent.side_effect = [None, {"access_token": "tok-cache"}]
+        app_falsa.acquire_token_for_client.return_value = {"access_token": "tok-nuevo"}
+        ctor = Mock(return_value=app_falsa)
+        with patch.object(servicios, "_cache_msal", {"clave": None, "app": None}), \
+                patch.object(servicios, "MS_TENANT_ID", "tenant-1"), \
+                patch.object(servicios, "MS_CLIENT_ID", "client-1"), \
+                patch.object(servicios, "MS_CLIENT_SECRET", "secret-1"), \
+                patch.object(servicios, "msal", types.SimpleNamespace(ConfidentialClientApplication=ctor)):
+            self.assertEqual(servicios.obtener_token_ms(), "tok-nuevo")
+            self.assertEqual(servicios.obtener_token_ms(), "tok-cache")
+            ctor.assert_called_once()
+            with patch.object(servicios, "MS_CLIENT_SECRET", "secret-2"):
+                app_falsa.acquire_token_silent.side_effect = [None]
+                self.assertEqual(servicios.obtener_token_ms(), "tok-nuevo")
+                self.assertEqual(ctor.call_count, 2)
 
     def test_registros_sin_saldo_valido_no_son_tabla_vacia(self):
         for saldo in (None, "error", "nan", "inf"):
@@ -211,11 +260,13 @@ class FlujoRegistro(unittest.TestCase):
         self.enviar("1")
         self.assertEqual(self.guardar.call_args.args[1], 100)
 
-    def test_numeracion_estricta_no_asume_numero_uno_si_falla_la_lectura(self):
+    def test_numeracion_siempre_falla_si_no_puede_leer_excel(self):
         with patch.object(servicios, "obtener_token_ms", return_value="token"), patch.object(servicios.requests, "get", side_effect=TimeoutError()):
-            self.assertEqual(servicios.calcular_codigo_y_nro("16/10/2026")[1], 1)  # comportamiento histórico
             with self.assertRaises(servicios.ErrorConsultaSaldo):
-                servicios.calcular_codigo_y_nro("16/10/2026", estricto=True)
+                servicios.calcular_codigo_y_nro("16/10/2026")
+        with patch.object(servicios, "obtener_token_ms", return_value=None):
+            with self.assertRaises(servicios.ErrorConsultaSaldo):
+                servicios.calcular_codigo_y_nro("16/10/2026")
 
     def test_sesion_expira_tras_inactividad(self):
         main.user_states["1"]["ultima_actividad"] = time.time() - (main.TIMEOUT_SESION_SEGUNDOS + 10)
@@ -277,6 +328,31 @@ class FlujoRegistro(unittest.TestCase):
                 self.assertNotIn("1", main.user_states)
                 if not confirmado:
                     self.assertIn("ya está guardada en Excel", self.mensajes.call_args.args[1])
+
+    def test_pedir_saldo_base_rechaza_coma_decimal_y_acepta_miles_eeuu(self):
+        main.user_states["1"] = dict(step="pedir_saldo_base", datos_procesados=datos_validos(), file_id="foto")
+        self.enviar("1500,50")
+        self.assertEqual(main.user_states["1"]["step"], "pedir_saldo_base")
+        self.assertNotIn("saldo_previo", main.user_states["1"])
+        self.enviar("1,500.50")
+        self.assertEqual(main.user_states["1"]["step"], "confirmar")
+        self.assertEqual(main.user_states["1"]["saldo_previo"], 1500.5)
+
+    def test_resumen_y_edicion_escapan_html(self):
+        main.user_states["1"] = dict(
+            step="confirmar",
+            datos_procesados=datos_validos(concepto="Pago <50", acreedor="A&B S.A.C."),
+            saldo_previo=100,
+            file_id="foto",
+        )
+        main.mostrar_resumen_y_opciones("1")
+        resumen = self.mensajes.call_args.args[1]
+        self.assertIn("Pago &lt;50", resumen)
+        self.assertIn("A&amp;B S.A.C.", resumen)
+        self.enviar("2")
+        edicion = self.mensajes.call_args.args[1]
+        self.assertIn("Pago &lt;50", edicion)
+        self.assertIn("A&amp;B S.A.C.", edicion)
 
 
 class ConfiguracionModelos(unittest.TestCase):
@@ -486,9 +562,10 @@ class PlantillaPDF(unittest.TestCase):
                 self.assertNotIn("{{aviso_prueba}}", html)
                 self.assertNotIn("{{proyecto}}", html)
                 self.assertNotIn("<strong>Proyecto:</strong>", html)
-        generador.generar_comprobante_pdf({**datos_validos(), "proyecto": "Proyecto <X>"}, "ignorado.pdf")
+        generador.generar_comprobante_pdf({**datos_validos(), "proyecto": "Proyecto <X>", "acreedor": "A&B <SAC>"}, "ignorado.pdf")
         html = fpdf.return_value.write_html.call_args.args[0]
         self.assertIn("Proyecto &lt;X&gt;", html)
+        self.assertIn("A&amp;B &lt;SAC&gt;", html)
         self.assertNotIn("Gestión", html)
 
 
