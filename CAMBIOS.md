@@ -1,7 +1,14 @@
 # Cambios de esta versión
 
 Todos los cambios están cubiertos por pruebas (`python -m unittest discover -s tests`:
-192 pruebas, desde la raíz del proyecto). Nada se ejecutó contra Microsoft Graph, Telegram ni la IA reales.
+200 pruebas, desde la raíz del proyecto). Las integraciones externas están simuladas en la suite local; además, se verificó en SharePoint real la lectura del catálogo y la actualización de fórmulas `SALDO` (`OFFSET` + `calculatedColumnFormula`) en los libros de prueba.
+
+## Última actualización: blindaje aritmético, fórmulas para clonación y auditoría (`/ponytail-audit`)
+
+- **Fórmula `SALDO` segura para `rows/add` y clonación (`OFFSET` + `calculatedColumnFormula`):** reemplazada `SUM($K$7:K7)` por `SUM(OFFSET($K$7,0,0,ROW()-ROW($K$7)+1,1))-SUM(OFFSET($L$7,0,0,ROW()-ROW($L$7)+1,1))` en `ejemplos/excel/Proyecto_X_ejemplo.xlsx` (incluyendo `<x:calculatedColumnFormula>` nativo para `CODIGO` y `SALDO` en `table2.xml`) y documentada la regla de clonación en `ejemplos/excel/README.md`. Evita que Excel expanda el rango al final de la tabla cuando Microsoft Graph inserta filas nuevas.
+- **Aritmética monetaria exacta y rechazo de coma decimal:** agregado `parsear_numero_monetario()` en `servicios.py` (usado en `validar_operacion`, `obtener_saldo_actual` y `pedir_saldo_base` de `main.py`). Solo elimina comas cuando siguen agrupación de miles (`1,500.50`) y rechaza comas decimales (`1500,50`) para no multiplicar por 100×. `guardar_en_excel()` calcula con `Decimal` y redondeo `ROUND_HALF_UP` a 2 decimales, y formatea `ingreso_final`, `egreso_final` y `saldo` con `.2f`.
+- **Seguridad y resiliencia en Telegram/Graph:** escape HTML (`html.escape`) de todos los campos en el resumen de confirmación, plantilla de edición y `generador_pdf.py`; `timeout` explícito en `/ayuda` (`sendPhoto`, 15 s) y `aviso_de_hibernacion` (`sendMessage`, 5 s); caché de instancia `msal.ConfidentialClientApplication` en `obtener_token_ms()`; codificación URL (`quote`) en rutas heredadas de Graph; aclaración de celda `B3` al pedir saldo base; eliminación del parámetro obsoleto `estricto` en `calcular_codigo_y_nro()` y del argumento `False` muerto al invocar `guardar_en_excel()`.
+- **Pruebas:** 8 pruebas nuevas en `tests/test_registro.py`, `tests/test_ejemplos_excel.py` y `tests/test_obtener_ids.py` (incluyendo `--contenido` y `--recursivo`), alcanzando **200 pruebas en verde**.
 
 ## Última actualización: «gestión» eliminada por completo
 
