@@ -55,8 +55,18 @@ class EjemplosExcel(unittest.TestCase):
             for fila in (7, 8, 9, 10):
                 self.assertEqual(hoja[f"A{fila}"].data_type, "f")
                 self.assertEqual(hoja[f"M{fila}"].data_type, "f")
+                self.assertIn("OFFSET($K$7", hoja[f"M{fila}"].value)
+                self.assertNotIn("SUM($K$7:K", hoja[f"M{fila}"].value)
             self.assertIn(calculado[gestion]["M10"].value, (None, ""))
             self.assertIn(calculado[gestion]["A10"].value, (None, ""))
+
+        import zipfile
+        with zipfile.ZipFile(EJEMPLOS / "Proyecto_X_ejemplo.xlsx", "r") as z:
+            tabla_xml = z.read("xl/tables/table2.xml").decode("utf-8")
+        self.assertIn("calculatedColumnFormula>IF(OR(B7", tabla_xml)
+        self.assertIn("CHOOSE(", tabla_xml)
+        self.assertIn("OFFSET($K$7", tabla_xml)
+        self.assertNotIn("SUM($K$7:K7)", tabla_xml)
 
 
 if __name__ == "__main__":

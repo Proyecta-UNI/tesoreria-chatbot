@@ -91,25 +91,20 @@ fórmulas, con fondo gris. El saldo inicial está en **B3**, fuera de la tabla.
 - **CODIGO:** letra del mes + DDMMYY + número de operación con al menos dos dígitos.
   Por ejemplo, el 16/10/2026, operación 2, produce `O16102602`.
 - **SALDO:** saldo inicial de B3 + ingresos acumulados − egresos acumulados hasta
-  la fila actual. No toma el saldo de otra hoja o proyecto.
+  la fila actual. No toma el saldo de otra hoja o proyecto. Usa rangos dinámicos con
+  `OFFSET` (`=IF(B7="","",$B$3+SUM(OFFSET($K$7,0,0,ROW()-ROW($K$7)+1,1))-SUM(OFFSET($L$7,0,0,ROW()-ROW($L$7)+1,1)))`)
+  para evitar que Excel expanda el límite final de `SUM($K$7:K7)` al insertar filas nuevas desde Graph API.
 - **B3 = 1000** es un saldo ficticio para ilustrar el cálculo. Con los ejemplos,
   los saldos son 974.50, 1074.50 y 1034.50 soles.
 
-Cuando prepares el archivo para datos reales:
+Cuando prepares o clones el archivo para un proyecto o periodo nuevo:
 
-1. En cada hoja, borra el **contenido de B7:L10**. No borres la tabla, los encabezados,
-   las fórmulas de A7:A10 o M7:M10, ni filas enteras.
+1. **Regla clave al clonar un Excel:** borra solo el **contenido de `B7:L...`** (o elimina filas de tabla dejando la fila `7` vacía). **Nunca borres las fórmulas de `A` (`CODIGO`) ni de `M` (`SALDO`)**, ni la tabla ni los encabezados.
 2. Pon el saldo inicial real de esa hoja en **B3**. Si el bot pide saldo inicial,
    respóndele con **ese mismo importe**. El bot no actualiza B3: si le das otro
    valor, el saldo del PDF y el de Excel podrían diferir. Cero es un saldo válido.
-3. Abre y guarda el archivo en Excel para recalcularlo.
-4. **Configura y comprueba las columnas calculadas en Excel.** El archivo incluye
-   fórmulas por celda, pero su exportación no incorpora la definición nativa de
-   `calculatedColumnFormula` de la tabla. No presupongas que Graph las extenderá.
-   En cada tabla, vuelve a confirmar la fórmula de la primera celda de CODIGO y
-   SALDO y acepta rellenar la columna si Excel lo propone. Prueba añadir una fila
-   y verifica que ambas fórmulas se apliquen. Si no ocurre, configura el relleno
-   de columnas calculadas en Excel antes de conectar ese destino al bot.
+3. Abre y guarda el archivo en Excel para recalcularlo; si lo renombraste, actualiza el nombre de la tabla (ej. `MOV_PROY_26_1`) y registra su `drive_id`, `item_id`, hoja y tabla en `Accesos.xlsx`.
+4. **Columnas calculadas nativas (`calculatedColumnFormula`):** `Proyecto_X_ejemplo.xlsx` ya incorpora la definición nativa `calculatedColumnFormula` en la tabla tanto para `CODIGO` como para `SALDO` (con `OFFSET`). Aun así, al clonar un archivo desde SharePoint o Excel de escritorio, confirma añadiendo y borrando una fila de prueba que ambas fórmulas se propagan automáticamente.
 5. Confirma también la propagación al insertar una fila **desde el bot** en una
    copia de pruebas. El bot envía vacías las posiciones CODIGO y SALDO, esperando
    que Excel las calcule. Tener fórmulas visibles en las filas de ejemplo no basta.
